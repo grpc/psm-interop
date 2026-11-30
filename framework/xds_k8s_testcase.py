@@ -1427,12 +1427,29 @@ class SecurityXdsKubernetesTestCase(IsolatedXdsKubernetesTestCase):
             **kwargs,
         )
 
-    def startSecureTestServer(self, replica_count=1, **kwargs) -> XdsTestServer:
+    def startSecureTestServer(
+        self,
+        replica_count=1,
+        *,
+        config_mesh: Optional[str] = None,
+        **kwargs,
+    ) -> XdsTestServer:
+        # The secure xDS server only serves the test port once it receives its
+        # Listener (security config from the EndpointPolicy) from TD, so it
+        # must be bootstrapped with the test's Mesh, same as the client.
+        # Without --config-mesh-experimental, its xDS node is scoped to the VPC
+        # network only (projects/<num>/networks/<vpc>/nodes/<id>), and TD
+        # rejects it with NOT_FOUND unless that VPC has other TD config (e.g.
+        # a forwarding rule owned by another test suite).
+        # Only applies if the Mesh is created before the server is started.
+        if config_mesh is None and self.td.mesh:
+            config_mesh = self.td.mesh.name
         test_server = self.server_runner.run(
             replica_count=replica_count,
             test_port=self.server_port,
             maintenance_port=self.server_maintenance_port,
             secure_mode=True,
+            config_mesh=config_mesh,
             **kwargs,
         )[0]
         test_server.set_xds_address(
