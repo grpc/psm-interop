@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import logging
-from typing import Any, TypeAlias
+from typing import TypeAlias
 
 from absl import flags
 from absl.testing import absltest
@@ -37,17 +37,6 @@ _ChannelzSocket = grpc_channelz.Socket
 KubernetesServerRunner = k8s_xds_server_runner.KubernetesServerRunner
 KubernetesClientRunner: TypeAlias = k8s_xds_client_runner.KubernetesClientRunner
 ClientDeploymentArgs: TypeAlias = k8s_xds_client_runner.ClientDeploymentArgs
-
-_HTTP11_PROXY_TRANSPORT_TYPE = (
-    "type.googleapis.com/"
-    "envoy.extensions.transport_sockets.http_11_proxy.v3."
-    "Http11ProxyUpstreamTransport"
-)
-_UPSTREAM_TLS_CONTEXT_TYPE = (
-    "type.googleapis.com/"
-    "envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext"
-)
-_TLS_TRANSPORT_SOCKET_NAME = "envoy.transport_sockets.tls"
 
 
 class HttpConnectSecurityTest(xds_k8s_testcase.SecurityXdsKubernetesTestCase):
@@ -223,174 +212,14 @@ class HttpConnectSecurityTest(xds_k8s_testcase.SecurityXdsKubernetesTestCase):
                 "traffic bypassed the HTTP CONNECT proxy."
             )
         logger.info(
-            "Found socket pair across HTTP CONNECT proxy: "
-            "server(%s) <-> proxy <-> client(%s)",
+            (
+                "Found socket pair across HTTP CONNECT proxy: "
+                "server(%s) <-> proxy <-> client(%s)"
+            ),
             test_server.channelz.sock_addresses_pretty(server_sock),
             test_client.channelz.sock_addresses_pretty(client_sock),
         )
         return client_sock, server_sock
-
-    # ------------------------------------------------------------------------
-    # Pre-provisioned resources assertions.
-    # ------------------------------------------------------------------------
-
-    def _assert_psc_sa_target_gateway(self, service_attachment):
-        target_service = service_attachment["targetService"]
-        gateway_name = target_service.rsplit("/", 1)[-1]
-
-        gateway = self.td.netsvc.get_gateway(gateway_name, location=self.region)
-        self.assertTrue(
-            gateway["network"].endswith(f"/networks/{self.server_network}"),
-            f"Expected SWP gateway network to be {self.server_network}, "
-            f"got {gateway['network']}",
-        )
-        self.assertEqual(gateway["ports"], [self.expected_proxy_port])
-        logger.info(
-            "Verified the PSC Service attachment %s exists within %s "
-            "on port %d",
-            self.forward_proxy_service_attachment,
-            self.server_network,
-            self.expected_proxy_port,
-        )
-
-    def _assert_client_psc_forwarding_rule(self, service_attachment):
-        connected_endpoints = [
-            ep
-            for ep in service_attachment.get("connectedEndpoints", [])
-            if ep.get("consumerNetwork", "").endswith(
-                f"/networks/{self.network}"
-            )
-        ]
-
-        self.assertLen(
-            connected_endpoints,
-            1,
-            f"Expected 1 connected endpoint in {self.network} on "
-            f"service attachment {self.forward_proxy_service_attachment}, "
-            f"got {service_attachment.get('connectedEndpoints')}",
-        )
-        connected_ep = connected_endpoints[0]
-
-        # See HttpConnectTest: pscConnectionId is used by TD to populate the
-        # proxy address in EDS; ACCEPTED status ensures the tunnel forwards.
-        self.assertEqual(connected_ep.get("status"), "ACCEPTED")
-        self.assertIn("pscConnectionId", connected_ep)
-
-        fw_rule_name = connected_ep["endpoint"].rsplit("/", 1)[-1]
-        forwarding_rule = self.td.compute.get_forwarding_rule(
-            fw_rule_name, region=self.region
-        )
-
-        self.assertTrue(
-            forwarding_rule["network"].endswith(f"/networks/{self.network}"),
-            f"Expected forwarding rule network to be {self.network}, "
-            f"got {forwarding_rule['network']}",
-        )
-        self.assertEqual(forwarding_rule["IPAddress"], self.expected_proxy_ip)
-
-    # ------------------------------------------------------------------------
-    # xDS config assertions.
-    # ------------------------------------------------------------------------
-
-    def _assert_cds_transport_socket_with_mtls(self, cluster):
-        """Asserts Http11ProxyUpstreamTransport wraps UpstreamTlsContext."""
-        try:
-            outer_ts = cluster["transportSocket"]
-            outer_type = outer_ts["typedConfig"]["@type"]
-        except (KeyError, TypeError) as e:
-            error_msg = f"Expected transportSocket in CDS, but got {cluster}"
-            raise AssertionError(error_msg) from e
-
-        self.assertEqual(
-            outer_type,
-            _HTTP11_PROXY_TRANSPORT_TYPE,
-            "Expected cluster with envoy.transport_sockets.http_11_proxy "
-            f"in CDS: {cluster}",
-        )
-
-        try:
-            inner_ts = outer_ts["typedConfig"]["transportSocket"]
-            inner_name = inner_ts["name"]
-            tls_context = inner_ts["typedConfig"]
-            inner_type = tls_context["@type"]
-        except (KeyError, TypeError) as e:
-            error_msg = (
-                "Expected Http11ProxyUpstreamTransport to wrap an inner "
-                f"transportSocket, but got {outer_ts}"
-            )
-            raise AssertionError(error_msg) from e
-
-        self.assertEqual(inner_name, _TLS_TRANSPORT_SOCKET_NAME)
-        self.assertEqual(
-            inner_type,
-            _UPSTREAM_TLS_CONTEXT_TYPE,
-            f"Expected inner UpstreamTlsContext, got {inner_ts}",
-        )
-        self._assert_upstream_tls_context_mtls(tls_context)
-
-    def _assert_upstream_tls_context_mtls(self, tls_context: dict[str, Any]):
-        common_tls_context = tls_context.get("commonTlsContext", {})
-
-        # mTLS: the client presents its own identity certificate.
-        # Accept both current and deprecated field names.
-        has_client_cert = bool(
-            common_tls_context.get("tlsCertificateProviderInstance")
-            or common_tls_context.get(
-                "tlsCertificateCertificateProviderInstance"
-            )
-        )
-        self.assertTrue(
-            has_client_cert,
-            "(mTLS) Expected client certificate provider in UpstreamTlsContext"
-            f".commonTlsContext, got {common_tls_context}",
-        )
-
-        # The client validates the server SPIFFE ID configured in
-        # BackendService.securitySettings.subjectAltNames.
-        validation_ctx = common_tls_context.get("validationContext") or (
-            common_tls_context.get("combinedValidationContext", {}).get(
-                "defaultValidationContext", {}
-            )
-        )
-        sans = [
-            matcher.get("exact")
-            for matcher in validation_ctx.get("matchSubjectAltNames", [])
-        ] + [
-            typed.get("matcher", {}).get("exact")
-            for typed in validation_ctx.get("matchTypedSubjectAltNames", [])
-        ]
-        self.assertIn(
-            self.server_spiffe_id(),
-            sans,
-            f"Expected server SAN {self.server_spiffe_id()} in "
-            f"UpstreamTlsContext validation context, got {validation_ctx}",
-        )
-
-    def _assert_expected_http_connect_proxy_address(self, metadata):
-        try:
-            typed_meta = metadata["typedFilterMetadata"]
-            socket_addr = typed_meta[
-                "envoy.http11_proxy_transport_socket.proxy_address"
-            ]["socketAddress"]
-            ip = socket_addr["address"]
-            port = socket_addr["portValue"]
-        except (KeyError, TypeError) as e:
-            error_msg = f"Expected typedFilterMetadata to contain proxy address, but got {metadata}"
-            raise AssertionError(error_msg) from e
-
-        self.assertEqual(f"{ip}:{port}", self.expected_http_connect_proxy)
-
-    def _assert_transport_socket_network_type(self, metadata):
-        try:
-            filter_meta = metadata["filterMetadata"]
-            network_type = filter_meta["envoy.transport_socket_match"][
-                "networkType"
-            ]
-        except (KeyError, TypeError) as e:
-            error_msg = f"Expected filterMetadata to contain networkType, but got {metadata}"
-            raise AssertionError(error_msg) from e
-
-        self.assertEqual(network_type, "foreign")
 
     # ------------------------------------------------------------------------
     # Tests.
@@ -420,8 +249,18 @@ class HttpConnectSecurityTest(xds_k8s_testcase.SecurityXdsKubernetesTestCase):
                 self.forward_proxy_service_attachment,
                 region=self.region,
             )
-            self._assert_psc_sa_target_gateway(service_attachment)
-            self._assert_client_psc_forwarding_rule(service_attachment)
+            self.assertPscServiceAttachmentTargetsSwpGateway(
+                service_attachment,
+                network=self.server_network,
+                region=self.region,
+                port=self.expected_proxy_port,
+            )
+            self.assertClientPscForwardingRule(
+                service_attachment,
+                network=self.network,
+                region=self.region,
+                expected_ip=self.expected_proxy_ip,
+            )
 
         with self.subTest("02_create_health_check"):
             # In secure mode the test port requires mTLS; health check the
@@ -475,7 +314,9 @@ class HttpConnectSecurityTest(xds_k8s_testcase.SecurityXdsKubernetesTestCase):
             logger.info(
                 "CDS transportSocket: %s", cluster.get("transportSocket")
             )
-            self._assert_cds_transport_socket_with_mtls(cluster)
+            self.assertCdsHttpConnectMtlsTransportSocket(
+                cluster, server_spiffe_id=self.server_spiffe_id()
+            )
 
             # Only 1 endpoint is expected, as there's only one server.
             self.assertLen(xds_config.eds, 1)
@@ -485,8 +326,10 @@ class HttpConnectSecurityTest(xds_k8s_testcase.SecurityXdsKubernetesTestCase):
             endpoint = cla["endpoints"][0]
 
             meta = endpoint.get("metadata", {})
-            self._assert_expected_http_connect_proxy_address(metadata=meta)
-            self._assert_transport_socket_network_type(metadata=meta)
+            self.assertEdsHttpConnectProxyAddress(
+                meta, self.expected_http_connect_proxy
+            )
+            self.assertEdsTransportSocketNetworkType(meta)
 
         with self.subTest("11_assert_successful_rpcs"):
             self.assertSuccessfulRpcs(test_client)
