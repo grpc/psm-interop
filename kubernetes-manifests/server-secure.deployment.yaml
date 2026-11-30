@@ -96,6 +96,9 @@ spec:
             % if xds_server_region:
             - "--xds-server-region-experimental=${xds_server_region}"
             % endif
+            % if config_mesh:
+            - "--config-mesh-experimental=${config_mesh}"
+            % endif
             - "--node-metadata=app=${namespace_name}-${deployment_name}"
           resources:
             limits:
