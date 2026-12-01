@@ -190,6 +190,7 @@ class KubernetesServerRunner(k8s_base_runner.KubernetesBaseRunner):
         replica_count: int = 1,
         log_to_stdout: bool = False,
         bootstrap_version: Optional[str] = None,
+        config_mesh: Optional[str] = None,
     ) -> List[XdsTestServer]:
         if not maintenance_port:
             maintenance_port = self._get_default_maintenance_port(secure_mode)
@@ -216,7 +217,7 @@ class KubernetesServerRunner(k8s_base_runner.KubernetesBaseRunner):
             (
                 'Deploying xDS test server "%s" to k8s namespace %s:'
                 " test_port=%s maintenance_port=%s secure_mode=%s"
-                " replica_count=%s"
+                " replica_count=%s config_mesh=%s"
             ),
             self.deployment_name,
             self.k8s_namespace.name,
@@ -224,6 +225,7 @@ class KubernetesServerRunner(k8s_base_runner.KubernetesBaseRunner):
             maintenance_port,
             secure_mode,
             replica_count,
+            config_mesh,
         )
         super().run()
 
@@ -283,6 +285,7 @@ class KubernetesServerRunner(k8s_base_runner.KubernetesBaseRunner):
             secure_mode=secure_mode,
             address_type=address_type,
             bootstrap_version=bootstrap_version,
+            config_mesh=config_mesh,
             **self.deployment_args.as_dict(),
         )
 

@@ -1075,6 +1075,263 @@ class XdsKubernetesBaseTestCase(
             ),
         )
 
+    # ------------------------------------------------------------------
+    # Helpers for HTTP CONNECT tests.
+    # ------------------------------------------------------------------
+
+    def assertPscServiceAttachmentTargetsSwpGateway(
+        self,
+        service_attachment: dict[str, Any],
+        *,
+        network: str,
+        region: str,
+        port: int,
+    ) -> None:
+        """Asserts the PSC Service Attachment targets an SWP gateway.
+
+        Confirms the Secure Web Proxy gateway the Service Attachment points to
+        is located in the given network, and listens on the given port.
+        """
+        target_service = service_attachment["targetService"]
+        gateway_name = target_service.rsplit("/", 1)[-1]
+
+        gateway = self.td.netsvc.get_gateway(gateway_name, location=region)
+        self.assertTrue(
+            gateway["network"].endswith(f"/networks/{network}"),
+            (
+                f"Expected SWP gateway network to be {network}, "
+                f"got {gateway['network']}"
+            ),
+        )
+        self.assertEqual(gateway["ports"], [port])
+        logger.info(
+            (
+                "Verified the PSC Service attachment %s exists within %s "
+                "on port %d"
+            ),
+            service_attachment.get("name"),
+            network,
+            port,
+        )
+
+    def assertClientPscForwardingRule(
+        self,
+        service_attachment: dict[str, Any],
+        *,
+        network: str,
+        region: str,
+        expected_ip: str,
+    ) -> None:
+        """Asserts the client PSC forwarding rule is connected and ready.
+
+        Finds the PSC endpoint in the given (client) network connected to the
+        Service Attachment, and asserts the connection is accepted, and that
+        its forwarding rule IP address matches the expected one.
+        """
+        connected_endpoints = [
+            ep
+            for ep in service_attachment.get("connectedEndpoints", [])
+            if ep.get("consumerNetwork", "").endswith(f"/networks/{network}")
+        ]
+
+        self.assertLen(
+            connected_endpoints,
+            1,
+            (
+                f"Expected 1 connected endpoint in {network} on "
+                f"service attachment {service_attachment.get('name')}, "
+                f"got {service_attachment.get('connectedEndpoints')}"
+            ),
+        )
+        connected_ep = connected_endpoints[0]
+
+        # Verify PSC connection readiness on both data and control planes:
+        # - pscConnectionId is used by Traffic Director to map the
+        #   ServiceAttachment to the client PSC forwarding rule and populate
+        #   the proxy address in EDS.
+        # - status == "ACCEPTED" ensures the PSC tunnel can forward traffic
+        #   (pscConnectionId is set even if status is PENDING or REJECTED).
+        self.assertEqual(connected_ep.get("status"), "ACCEPTED")
+        self.assertIn("pscConnectionId", connected_ep)
+
+        fw_rule_name = connected_ep["endpoint"].rsplit("/", 1)[-1]
+
+        forwarding_rule = self.td.compute.get_forwarding_rule(
+            fw_rule_name, region=region
+        )
+
+        self.assertTrue(
+            forwarding_rule["network"].endswith(f"/networks/{network}"),
+            (
+                f"Expected forwarding rule network to be {network}, "
+                f"got {forwarding_rule['network']}"
+            ),
+        )
+
+        self.assertEqual(forwarding_rule["IPAddress"], expected_ip)
+
+    def assertCdsHttpConnectTransportSocket(
+        self, cluster: dict[str, Any]
+    ) -> None:
+        """Asserts the CDS Cluster uses the HTTP CONNECT transport socket."""
+        try:
+            ts = cluster["transportSocket"]
+            socket_type = ts["typedConfig"]["@type"]
+        except (KeyError, TypeError) as e:
+            error_msg = f"Expected transportSocket in CDS, but got {cluster}"
+            raise AssertionError(error_msg) from e
+
+        self.assertEqual(
+            socket_type,
+            (
+                "type.googleapis.com/envoy.extensions.transport_sockets"
+                ".http_11_proxy.v3.Http11ProxyUpstreamTransport"
+            ),
+            (
+                "Expected cluster with envoy.transport_sockets.http_11_proxy"
+                f" in CDS: {cluster}"
+            ),
+        )
+
+    def assertCdsHttpConnectMtlsTransportSocket(
+        self, cluster: dict[str, Any], *, server_spiffe_id: str
+    ) -> None:
+        """Asserts the CDS Cluster tunnels mTLS through HTTP CONNECT.
+
+        With a ClientTlsPolicy attached to the BackendService, Traffic Director
+        nests the UpstreamTlsContext (envoy.transport_sockets.tls) inside the
+        Http11ProxyUpstreamTransport.transport_socket.
+
+        Args:
+            cluster: CDS Cluster.
+            server_spiffe_id: Server SPIFFE ID the client is expected to
+                validate, as configured in BackendService subjectAltNames.
+        """
+        # Verify the outer Http11ProxyUpstreamTransport using the plaintext
+        # HTTP CONNECT check, then the nested TLS transport socket below.
+        self.assertCdsHttpConnectTransportSocket(cluster)
+
+        outer_ts = cluster["transportSocket"]
+        try:
+            inner_ts = outer_ts["typedConfig"]["transportSocket"]
+            inner_name = inner_ts["name"]
+            tls_context = inner_ts["typedConfig"]
+            inner_type = tls_context["@type"]
+        except (KeyError, TypeError) as e:
+            error_msg = (
+                "Expected Http11ProxyUpstreamTransport to wrap an inner "
+                f"transportSocket, but got {outer_ts}"
+            )
+            raise AssertionError(error_msg) from e
+
+        self.assertEqual(inner_name, "envoy.transport_sockets.tls")
+        self.assertEqual(
+            inner_type,
+            (
+                "type.googleapis.com/envoy.extensions.transport_sockets"
+                ".tls.v3.UpstreamTlsContext"
+            ),
+            f"Expected inner UpstreamTlsContext, got {inner_ts}",
+        )
+        self.assertUpstreamTlsContextMtls(
+            tls_context, server_spiffe_id=server_spiffe_id
+        )
+
+    def assertUpstreamTlsContextMtls(
+        self, tls_context: dict[str, Any], *, server_spiffe_id: str
+    ) -> None:
+        """Asserts the UpstreamTlsContext is configured for mTLS.
+
+        Args:
+            tls_context: UpstreamTlsContext.
+            server_spiffe_id: Server SPIFFE ID the client is expected to
+                validate, as configured in BackendService subjectAltNames.
+        """
+        common_tls_context = tls_context.get("commonTlsContext", {})
+
+        # mTLS: the client presents its own identity certificate.
+        # Accept both current and deprecated field names.
+        has_client_cert = bool(
+            common_tls_context.get("tlsCertificateProviderInstance")
+            or common_tls_context.get(
+                "tlsCertificateCertificateProviderInstance"
+            )
+        )
+        self.assertTrue(
+            has_client_cert,
+            (
+                "(mTLS) Expected client certificate provider in "
+                f"UpstreamTlsContext.commonTlsContext, got {common_tls_context}"
+            ),
+        )
+
+        # The client validates the server SPIFFE ID configured in
+        # BackendService.securitySettings.subjectAltNames.
+        validation_ctx = common_tls_context.get("validationContext") or (
+            common_tls_context.get("combinedValidationContext", {}).get(
+                "defaultValidationContext", {}
+            )
+        )
+        sans = [
+            matcher.get("exact")
+            for matcher in validation_ctx.get("matchSubjectAltNames", [])
+        ] + [
+            typed.get("matcher", {}).get("exact")
+            for typed in validation_ctx.get("matchTypedSubjectAltNames", [])
+        ]
+        self.assertIn(
+            server_spiffe_id,
+            sans,
+            (
+                f"Expected server SAN {server_spiffe_id} in "
+                f"UpstreamTlsContext validation context, got {validation_ctx}"
+            ),
+        )
+
+    def assertEdsHttpConnectProxyAddress(
+        self, metadata: dict[str, Any], expected_proxy_address: str
+    ) -> None:
+        """Asserts the EDS endpoint metadata contains the expected proxy address.
+
+        Args:
+            metadata: EDS LbEndpoint metadata.
+            expected_proxy_address: Expected HTTP CONNECT proxy address,
+                in <ip>:<port> format.
+        """
+        try:
+            typed_meta = metadata["typedFilterMetadata"]
+            socket_addr = typed_meta[
+                "envoy.http11_proxy_transport_socket.proxy_address"
+            ]["socketAddress"]
+            ip = socket_addr["address"]
+            port = socket_addr["portValue"]
+        except (KeyError, TypeError) as e:
+            error_msg = f"Expected typedFilterMetadata to contain proxy address, but got {metadata}"
+            raise AssertionError(error_msg) from e
+
+        self.assertEqual(f"{ip}:{port}", expected_proxy_address)
+
+    def assertEdsTransportSocketNetworkType(
+        self, metadata: dict[str, Any], expected_network_type: str = "foreign"
+    ) -> None:
+        """Asserts the EDS endpoint metadata contains the expected networkType.
+
+        Args:
+            metadata: EDS LbEndpoint metadata.
+            expected_network_type: Expected value of
+                envoy.transport_socket_match networkType.
+        """
+        try:
+            filter_meta = metadata["filterMetadata"]
+            network_type = filter_meta["envoy.transport_socket_match"][
+                "networkType"
+            ]
+        except (KeyError, TypeError) as e:
+            error_msg = f"Expected filterMetadata to contain networkType, but got {metadata}"
+            raise AssertionError(error_msg) from e
+
+        self.assertEqual(network_type, expected_network_type)
+
 
 class IsolatedXdsKubernetesTestCase(
     XdsKubernetesBaseTestCase, metaclass=abc.ABCMeta
@@ -1427,12 +1684,29 @@ class SecurityXdsKubernetesTestCase(IsolatedXdsKubernetesTestCase):
             **kwargs,
         )
 
-    def startSecureTestServer(self, replica_count=1, **kwargs) -> XdsTestServer:
+    def startSecureTestServer(
+        self,
+        replica_count=1,
+        *,
+        config_mesh: Optional[str] = None,
+        **kwargs,
+    ) -> XdsTestServer:
+        # The secure xDS server only serves the test port once it receives its
+        # Listener (security config from the EndpointPolicy) from TD, so it
+        # must be bootstrapped with the test's Mesh, same as the client.
+        # Without --config-mesh-experimental, its xDS node is scoped to the VPC
+        # network only (projects/<num>/networks/<vpc>/nodes/<id>), and TD
+        # rejects it with NOT_FOUND unless that VPC has other TD config (e.g.
+        # a forwarding rule owned by another test suite).
+        # Only applies if the Mesh is created before the server is started.
+        if config_mesh is None and self.td.mesh:
+            config_mesh = self.td.mesh.name
         test_server = self.server_runner.run(
             replica_count=replica_count,
             test_port=self.server_port,
             maintenance_port=self.server_maintenance_port,
             secure_mode=True,
+            config_mesh=config_mesh,
             **kwargs,
         )[0]
         test_server.set_xds_address(
@@ -1459,7 +1733,7 @@ class SecurityXdsKubernetesTestCase(IsolatedXdsKubernetesTestCase):
             mtls=server_mtls,
         )
 
-    def setupBackendForGrpcWithSecurity(
+    def setupGrpcWithSecurity(
         self,
         *,
         server_tls: bool,
@@ -1467,7 +1741,13 @@ class SecurityXdsKubernetesTestCase(IsolatedXdsKubernetesTestCase):
         client_tls: bool,
         client_mtls: bool,
         server_namespace_for_client_policy: Optional[str] = None,
-    ):
+    ) -> Optional[dict]:
+        """Creates client TLS, server TLS, and endpoint policies.
+
+        Returns:
+            A security_settings dict to be passed to create_backend_service,
+            or None if client TLS policy is not configured.
+        """
         # Create policies first
         self.td.create_client_tls_policy(tls=client_tls, mtls=client_mtls)
         self.td.create_server_tls_policy(tls=server_tls, mtls=server_mtls)
@@ -1492,35 +1772,36 @@ class SecurityXdsKubernetesTestCase(IsolatedXdsKubernetesTestCase):
                 "subjectAltNames": [server_spiffe],
             }
 
-        self.td.setup_backend_for_grpc(
-            health_check_port=self.server_maintenance_port,
-            security_settings=security_settings,
-        )
-
-    def setupTrafficDirectorGrpcWithSecurity(
-        self, server_tls, server_mtls, client_tls, client_mtls
-    ):
-        self.setupBackendForGrpcWithSecurity(
-            server_tls=server_tls,
-            server_mtls=server_mtls,
-            client_tls=client_tls,
-            client_mtls=client_mtls,
-        )
-        self.td.setup_routing_rule_map_for_grpc(
-            self.server_xds_host, self.server_xds_port
-        )
+        return security_settings
 
     def startSecureTestClient(
         self,
         test_server: XdsTestServer,
         *,
-        wait_for_server_channel_ready=True,
+        wait_for_server_channel_ready: bool = True,
+        # Newly created Meshes in AppNet can take several minutes to propagate
+        # to the global Traffic Director control plane. During this window, ADS
+        # calls are rejected with "NOT_FOUND: Traffic Director configuration was
+        # not found for mesh". We set default 10-minute timeouts matching
+        # AppNet/GAMMA test best practices.
+        wait_for_active_ads_timeout: Optional[_timedelta] = _timedelta(
+            minutes=10
+        ),
+        wait_for_server_channel_ready_timeout: Optional[
+            _timedelta
+        ] = _timedelta(minutes=10),
+        config_mesh: Optional[str] = None,
         **kwargs,
     ) -> XdsTestClient:
+        if config_mesh is None and self.td.mesh:
+            config_mesh = self.td.mesh.name
         return self._start_test_client(
             server_target=test_server.xds_uri,
             wait_for_server_channel_ready=wait_for_server_channel_ready,
+            wait_for_active_ads_timeout=wait_for_active_ads_timeout,
+            wait_for_server_channel_ready_timeout=wait_for_server_channel_ready_timeout,
             secure_mode=True,
+            config_mesh=config_mesh,
             **kwargs,
         )
 

@@ -351,36 +351,6 @@ class _NetworkServicesBase(
         )
 
 
-class NetworkServicesV1Beta1(_NetworkServicesBase):
-    """NetworkServices API v1beta1."""
-
-    ENDPOINT_POLICIES = "endpointPolicies"
-
-    @property
-    def api_version(self) -> str:
-        return "v1beta1"
-
-    def create_endpoint_policy(self, name, body: dict) -> None:
-        self._create_resource(
-            collection=self._api_locations.endpointPolicies(),
-            body=body,
-            endpointPolicyId=name,
-        )
-
-    def get_endpoint_policy(self, name: str) -> EndpointPolicy:
-        response = self._get_resource(
-            collection=self._api_locations.endpointPolicies(),
-            full_name=self.resource_full_name(name, self.ENDPOINT_POLICIES),
-        )
-        return EndpointPolicy.from_response(name, response)
-
-    def delete_endpoint_policy(self, name: str) -> bool:
-        return self._delete_resource(
-            collection=self._api_locations.endpointPolicies(),
-            full_name=self.resource_full_name(name, self.ENDPOINT_POLICIES),
-        )
-
-
 class NetworkServicesV1(_NetworkServicesBase):
     """NetworkServices API v1."""
 
@@ -388,10 +358,19 @@ class NetworkServicesV1(_NetworkServicesBase):
     GRPC_ROUTES = "grpcRoutes"
     MESHES = "meshes"
     ENDPOINT_POLICIES = "endpointPolicies"
+    GATEWAYS = "gateways"
 
     @property
     def api_version(self) -> str:
         return "v1"
+
+    def get_gateway(self, name: str, location: str) -> dict[str, Any]:
+        full_name = self.resource_full_name(
+            name, self.GATEWAYS, location=location
+        )
+        return self._get_resource(
+            collection=self._api_locations.gateways(), full_name=full_name
+        )
 
     def create_endpoint_policy(self, name, body: dict) -> None:
         self._create_resource(
@@ -501,3 +480,13 @@ class NetworkServicesV1(_NetworkServicesBase):
                 name, self.HTTP_ROUTES, location=location
             ),
         )
+
+
+class NetworkServicesAlpha1(NetworkServicesV1):
+    """NetworkServices API v1alpha1."""
+
+    MESHES = "meshes"
+
+    @property
+    def api_version(self) -> str:
+        return "v1alpha1"
