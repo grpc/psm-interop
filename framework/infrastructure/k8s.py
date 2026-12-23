@@ -861,24 +861,129 @@ class KubernetesNamespace:  # pylint: disable=too-many-public-methods
         retryer = retryers.constant_retryer(
             wait_fixed=_timedelta(seconds=wait_sec),
             timeout=timeout,
-            check_result=lambda resource: resource.metadata is not None
-            and resource.metadata.annotations is not None
-            and self.MESH_ANNOTATION in resource.metadata.annotations,
+            check_result=self._has_mesh_annotation,
         )
         try:
             retryer(self.get_gamma_route, name, kind=kind)
         except retryers.RetryError as retry_err:
+            route = retry_err.result()
+            if route is None:
+                try:
+                    route = self.get_gamma_route(name, kind=kind)
+                except Exception as err:  # pylint: disable=broad-except
+                    logger.warning(
+                        "Failed to fetch %s %s/%s for diagnostics: %s",
+                        kind,
+                        self.name,
+                        name,
+                        err,
+                    )
+            route_status = self._format_gamma_route_status(route)
+            route_events = self._format_gamma_route_events(name, kind)
+            logger.warning(
+                "Timed out waiting for '%s' on %s %s/%s.\n"
+                "Route status:\n%s\nRecent events:\n%s",
+                self.MESH_ANNOTATION,
+                kind,
+                self.name,
+                name,
+                route_status,
+                route_events,
+            )
             note = framework.errors.FrameworkError.note_blanket_error_info_below(
                 "The Gamma route wasn't attached a mesh annotation.",
                 info_below=(
-                    f"Timeout {timeout} (h:mm:ss) waiting for route "
-                    f"{name} to report the '{self.MESH_ANNOTATION}' metadata annotation."
-                    f"\nThis indicates GKE Gateway Controller's watch of the cluster"
-                    f" hasn't been successful."
+                    f"Timeout {timeout} (h:mm:ss) waiting for {kind} {name} in"
+                    f" namespace {self.name} to report the"
+                    f" '{self.MESH_ANNOTATION}' metadata annotation."
+                    f"\nThis indicates GKE Gateway Controller has not finished"
+                    f" reconciling the route to Cloud Service Mesh (or failed"
+                    f" during sync)."
+                    f"\nRoute status:\n{route_status}"
+                    f"\nRecent events:\n{route_events}"
                 ),
             )
             retry_err.add_note(note)
             raise
+
+    @classmethod
+    def _has_mesh_annotation(cls, resource: Optional[GammaXRoute]) -> bool:
+        if resource is None or resource.metadata is None:
+            return False
+        annotations = resource.metadata.annotations
+        if annotations is None:
+            return False
+        # Dynamic ResourceField.__iter__ yields (key, value) tuples instead of
+        # keys, so `key in ResourceField` always evaluates to False.
+        if hasattr(annotations, "to_dict"):
+            annotations = annotations.to_dict()
+        return isinstance(annotations, dict) and bool(
+            annotations.get(cls.MESH_ANNOTATION)
+        )
+
+    def _format_gamma_route_status(self, route: Optional[GammaXRoute]) -> str:
+        if route is None:
+            return "Route not found"
+        try:
+            status = getattr(route, "status", None)
+            if status is None:
+                return "No status reported"
+            status_dict = (
+                status.to_dict() if hasattr(status, "to_dict") else status
+            )
+            if isinstance(status_dict, dict):
+                if not status_dict:
+                    return "No status reported"
+                return self._pretty_format(status_dict, highlight=False).strip()
+            return str(status_dict)
+        except Exception as err:  # pylint: disable=broad-except
+            return f"Failed to format route status: {err}"
+
+    def _format_gamma_route_events(
+        self, name: str, kind: RouteKind, *, limit: int = 20
+    ) -> str:
+        try:
+            events_list = self._execute(
+                self._api.core.list_namespaced_event,
+                self.name,
+                field_selector=(
+                    f"involvedObject.name={name},"
+                    f"involvedObject.kind={kind.value}"
+                ),
+            )
+            items = list(getattr(events_list, "items", None) or [])
+        except Exception as err:  # pylint: disable=broad-except
+            return f"Failed to fetch events: {err}"
+
+        if not items:
+            return "No events found"
+
+        items.sort(key=self._event_timestamp)
+        return "\n".join(self._format_event(event) for event in items[-limit:])
+
+    @staticmethod
+    def _event_timestamp(event: Any) -> str:
+        ts = (
+            getattr(event, "last_timestamp", None)
+            or getattr(event, "event_time", None)
+            or getattr(event, "first_timestamp", None)
+            or getattr(
+                getattr(event, "metadata", None),
+                "creation_timestamp",
+                None,
+            )
+        )
+        return ts.isoformat() if hasattr(ts, "isoformat") else str(ts or "")
+
+    @classmethod
+    def _format_event(cls, event: Any) -> str:
+        ts = cls._event_timestamp(event) or "unknown-time"
+        event_type = getattr(event, "type", None) or "Unknown"
+        reason = getattr(event, "reason", None) or "Unknown"
+        count = getattr(event, "count", None)
+        count_str = f" (x{count})" if count and count > 1 else ""
+        message = getattr(event, "message", None) or ""
+        return f"[{ts}] {event_type} {reason}{count_str}: {message}"
 
     def wait_for_get_session_affinity_policy_deleted(
         self,
