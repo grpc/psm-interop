@@ -944,7 +944,7 @@ class KubernetesNamespace:  # pylint: disable=too-many-public-methods
                 timeout_sec = self.WAIT_LONG_TIMEOUT_SEC
         if wait_sec is None:
             if self.wait_for_namespace_deleted_sleep_sec is not None:
-                wait_sec = self.wait_for_namespace_deleted_timeout_sec
+                wait_sec = self.wait_for_namespace_deleted_sleep_sec
             else:
                 wait_sec = self.WAIT_LONG_SLEEP_SEC
 
