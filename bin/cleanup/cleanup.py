@@ -887,7 +887,7 @@ def _delete_leaked_td_resource(
             )
         except Exception as err:  # noqa pylint: disable=broad-except
             _CLEANUP_RESULT.add_error(
-                f"Error while deleting TD resource {resource_name}: {err}"
+                f"Error while processing TD resource {resource_name}: {err}"
             )
             logging.exception(
                 "----- Skipped [cleanup error]: %s", resource_name
@@ -1123,7 +1123,10 @@ def find_and_remove_leaked_td_resources(
         leaked_instance_templates = exec_gcloud(
             project, "compute", "instance-templates", "list"
         )
-        if leaked_instance_templates:
+        if leaked_instance_templates is None:
+            # exec_gcloud logs the failure and returns None.
+            _CLEANUP_RESULT.add_error("Failed to list instance templates")
+        elif leaked_instance_templates:
             delete_leaked_td_resources(
                 dry_run,
                 legacy_resource_rules,
