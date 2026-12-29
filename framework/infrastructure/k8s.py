@@ -867,6 +867,7 @@ class KubernetesNamespace:  # pylint: disable=too-many-public-methods
             retryer(self.get_gamma_route, name, kind=kind)
         except retryers.RetryError as retry_err:
             route = retry_err.result()
+            fetch_error = ""
             if route is None:
                 try:
                     route = self.get_gamma_route(name, kind=kind)
@@ -878,7 +879,8 @@ class KubernetesNamespace:  # pylint: disable=too-many-public-methods
                         name,
                         err,
                     )
-            route_status = self._format_gamma_route_status(route)
+                    fetch_error = f"Failed to fetch route: {err}"
+            route_status = fetch_error or self._format_gamma_route_status(route)
             route_events = self._format_gamma_route_events(name, kind)
             logger.warning(
                 "Timed out waiting for '%s' on %s %s/%s.\n"
@@ -952,14 +954,15 @@ class KubernetesNamespace:  # pylint: disable=too-many-public-methods
                 ),
             )
             items = list(getattr(events_list, "items", None) or [])
+            if not items:
+                return "No events found"
+
+            items.sort(key=self._event_timestamp)
+            return "\n".join(
+                self._format_event(event) for event in items[-limit:]
+            )
         except Exception as err:  # pylint: disable=broad-except
-            return f"Failed to fetch events: {err}"
-
-        if not items:
-            return "No events found"
-
-        items.sort(key=self._event_timestamp)
-        return "\n".join(self._format_event(event) for event in items[-limit:])
+            return f"Failed to fetch or format events: {err}"
 
     @staticmethod
     def _event_timestamp(event: Any) -> str:

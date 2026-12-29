@@ -238,9 +238,8 @@ class GammaServerRunner(KubernetesServerRunner):
         )
 
         # Wait for GKE controller to attach the mesh annotation to the route.
-        # Mesh reconciliation involves GCE/CCFE LROs and periodic controller
-        # syncs that can exceed 1 minute; polling returns immediately once the
-        # annotation is attached.
+        # Mesh reconciliation can take several minutes; polling returns as soon
+        # as the annotation is attached.
         self.k8s_namespace.wait_for_mesh_annotation_on_gamma_route(
             name=self.route_name,
             kind=self.route_kind,
