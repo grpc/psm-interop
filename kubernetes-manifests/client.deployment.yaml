@@ -131,8 +131,7 @@ spec:
             % endif
             % if config_mesh:
             - "--config-mesh-experimental=${config_mesh}"
-            % endif
-            % if generate_mesh_id:
+            % elif generate_mesh_id:
             - "--generate-mesh-id-experimental"
             % endif
             % if is_trusted_xds_server_experimental:

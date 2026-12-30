@@ -48,7 +48,7 @@ class SecurityTest(xds_k8s_testcase.SecurityXdsKubernetesTestCase):
 
         Both client and server configured to use TLS and mTLS.
         """
-        with self.subTest("00_setup_tls_policies"):
+        with self.subTest("00_setup_security_policies"):
             security_settings = self.setupGrpcWithSecurity(
                 server_tls=True,
                 server_mtls=True,
@@ -94,7 +94,7 @@ class SecurityTest(xds_k8s_testcase.SecurityXdsKubernetesTestCase):
 
         Both client and server configured to use TLS and not use mTLS.
         """
-        with self.subTest("00_setup_tls_policies"):
+        with self.subTest("00_setup_security_policies"):
             security_settings = self.setupGrpcWithSecurity(
                 server_tls=True,
                 server_mtls=False,
@@ -141,7 +141,7 @@ class SecurityTest(xds_k8s_testcase.SecurityXdsKubernetesTestCase):
         Control plane provides no security config so both client and server
         fallback to plaintext based on fallback-credentials.
         """
-        with self.subTest("00_setup_tls_policies"):
+        with self.subTest("00_setup_security_policies"):
             security_settings = self.setupGrpcWithSecurity(
                 server_tls=False,
                 server_mtls=False,
@@ -217,6 +217,7 @@ class SecurityTest(xds_k8s_testcase.SecurityXdsKubernetesTestCase):
                 client_tls=True,
                 client_mtls=False,
             )
+
         with self.subTest("01_create_health_check"):
             self.td.create_health_check(port=self.server_maintenance_port)
 

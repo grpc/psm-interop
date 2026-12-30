@@ -80,7 +80,7 @@ class SpiffeCloudRunCsmInboundTest(
         ]
 
     def test_spiffe_mtls_cloud_run_to_gke(self):
-        with self.subTest("1_setup_security_and_backend"):
+        with self.subTest("1_setup_security_policies"):
             self.td.create_authz_policy(
                 action="ALLOW", rules=self.authz_rules()
             )
@@ -97,19 +97,19 @@ class SpiffeCloudRunCsmInboundTest(
         with self.subTest("3_create_backend_service"):
             self.td.create_backend_service(security_settings=security_settings)
 
-        with self.subTest("4_start_secure_test_server"):
-            test_server: _XdsTestServer = self.startSecureTestServer()
-
-        with self.subTest("5_add_server_backends_to_backend_services"):
-            self.setupServerBackends()
-
-        with self.subTest("6_create_mesh"):
+        with self.subTest("4_create_mesh"):
             self.td.create_mesh()
 
-        with self.subTest("7_create_grpc_route"):
+        with self.subTest("5_create_grpc_route"):
             self.td.create_grpc_route(
                 self.server_xds_host, self.server_xds_port
             )
+
+        with self.subTest("6_start_secure_test_server"):
+            test_server: _XdsTestServer = self.startSecureTestServer()
+
+        with self.subTest("7_add_server_backends_to_backend_services"):
+            self.setupServerBackends()
 
         with self.subTest("8_start_secure_test_client"):
             test_client: _XdsTestClient = self.startCloudRunTestClient(

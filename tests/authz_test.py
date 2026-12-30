@@ -235,6 +235,7 @@ class AuthzTest(xds_k8s_testcase.SecurityXdsKubernetesTestCase):
                 client_tls=False,
                 client_mtls=False,
             )
+
         with self.subTest("01_create_health_check"):
             self.td.create_health_check(port=self.server_maintenance_port)
 

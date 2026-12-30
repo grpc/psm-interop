@@ -342,9 +342,10 @@ def cleanup_legacy_driver_resources(*, project: str, suffix: str, **kwargs):
 # cleanup_td creates TrafficDirectorManager (and its varients for security and
 # AppNet), and then calls the cleanup() methods.
 #
-# Note that the varients are all based on the basic TrafficDirectorManager, so
-# their `cleanup()` might do duplicate work. But deleting an non-exist resource
-# returns 404, and is OK.
+# TrafficDirectorSecureManager inherits from TrafficDirectorAppNetManager, which
+# inherits from TrafficDirectorManager, so its `cleanup()` covers the resources
+# of all three managers (legacy URL map stack, AppNet Mesh/routes, and security
+# policies). Deleting a non-existent resource returns 404, and is OK.
 def cleanup_td_for_gke(
     *,
     project,
@@ -355,15 +356,6 @@ def cleanup_td_for_gke(
     compute_api_version: str = "v1",
 ):
     gcp_api_manager = gcp.api.GcpApiManager()
-    plain_td = traffic_director.TrafficDirectorManager(
-        gcp_api_manager,
-        project=project,
-        network=network,
-        resource_prefix=prefix,
-        resource_suffix=suffix,
-        enable_dualstack=enable_dualstack,
-        compute_api_version=compute_api_version,
-    )
     security_td = traffic_director.TrafficDirectorSecureManager(
         gcp_api_manager,
         project=project,
@@ -372,13 +364,6 @@ def cleanup_td_for_gke(
         resource_suffix=suffix,
         enable_dualstack=enable_dualstack,
         compute_api_version=compute_api_version,
-    )
-    appnet_td = traffic_director.TrafficDirectorAppNetManager(
-        gcp_api_manager,
-        project=project,
-        network=network,
-        resource_prefix=prefix,
-        resource_suffix=suffix,
     )
 
     logger.info(
@@ -390,10 +375,6 @@ def cleanup_td_for_gke(
         "--- Cleaning up %s resources...", security_td.__class__.__name__
     )
     security_td.cleanup(force=True)
-    logger.info("--- Cleaning up %s resources...", appnet_td.__class__.__name__)
-    appnet_td.cleanup(force=True)
-    logger.info("--- Cleaning up %s resources...", plain_td.__class__.__name__)
-    plain_td.cleanup(force=True)
 
 
 # cleanup_client creates a client runner, and calls its cleanup() method.

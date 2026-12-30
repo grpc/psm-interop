@@ -1515,6 +1515,11 @@ class SecurityXdsKubernetesTestCase(IsolatedXdsKubernetesTestCase):
                 "subjectAltNames": [server_spiffe],
             }
 
+        if client_tls or client_mtls:
+            self.assertIsNotNone(
+                security_settings,
+                "Expected security_settings when client TLS/mTLS is enabled",
+            )
         return security_settings
 
     def startSecureTestClient(
@@ -1525,14 +1530,15 @@ class SecurityXdsKubernetesTestCase(IsolatedXdsKubernetesTestCase):
         # Newly created Meshes in AppNet can take several minutes to propagate
         # to the global Traffic Director control plane. During this window, ADS
         # calls are rejected with "NOT_FOUND: Traffic Director configuration was
-        # not found for mesh". We set default 10-minute timeouts matching
-        # AppNet/GAMMA test best practices.
+        # not found for mesh". Override the default ADS timeout to give Mesh
+        # propagation enough headroom.
         wait_for_active_ads_timeout: Optional[_timedelta] = _timedelta(
-            minutes=10
+            minutes=12
         ),
+        # May be lowered to 5m based on CI observations.
         wait_for_server_channel_ready_timeout: Optional[
             _timedelta
-        ] = _timedelta(minutes=10),
+        ] = _timedelta(minutes=7),
         config_mesh: Optional[str] = None,
         **kwargs,
     ) -> XdsTestClient:

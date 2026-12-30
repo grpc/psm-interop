@@ -272,7 +272,7 @@ def main(
     # Flags.
     command = _CMD.value
     security_mode = _SECURITY.value
-    if security_mode and _MODE.value == "default":
+    if security_mode:
         flags.set_default(_MODE, "secure")
 
     mode = _MODE.value

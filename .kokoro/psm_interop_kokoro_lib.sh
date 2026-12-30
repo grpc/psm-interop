@@ -135,7 +135,7 @@ psm::security::setup() {
 #######################################
 psm::security::get_tests() {
   TESTS=(
-    "baseline_test"
+    "app_net_test"
     "security_test"
     "authz_test"
   )

@@ -108,7 +108,9 @@ spec:
             - "--xds-server-region-experimental=${xds_server_region}"
             % endif
             - "--node-metadata=app=${namespace_name}-${deployment_name}"
-            % if generate_mesh_id:
+            % if config_mesh:
+            - "--config-mesh-experimental=${config_mesh}"
+            % elif generate_mesh_id:
             - "--generate-mesh-id-experimental"
             % endif
           resources:
