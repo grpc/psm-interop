@@ -115,6 +115,10 @@ def _get_run_kwargs(mode: str):
 
     if mode == "secure":
         run_kwargs["secure_mode"] = True
+        # Secure mode uses AppNet Mesh + GrpcRoute, so the client must be
+        # bootstrapped with the mesh to receive its configuration.
+        td = traffic_director.TrafficDirectorSecureManager(**common.td_attrs())
+        run_kwargs["config_mesh"] = td.make_resource_name(td.MESH_NAME)
 
     elif mode == "app_net":
         # Minimal appnet td setup so it's possible to generate config mesh name

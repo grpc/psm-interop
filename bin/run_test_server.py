@@ -45,6 +45,7 @@ from bin.lib import common
 from framework import xds_flags
 from framework import xds_k8s_flags
 from framework.infrastructure import k8s
+from framework.infrastructure import traffic_director
 
 logger = logging.getLogger(__name__)
 # Flags
@@ -107,6 +108,11 @@ def _get_run_kwargs(mode: str):
     )
     if mode == "secure":
         run_kwargs["secure_mode"] = True
+        # Secure mode uses AppNet Mesh + GrpcRoute. Without
+        # --config-mesh-experimental, the server's xDS node is scoped to the
+        # VPC and TD returns NOT_FOUND for its listener resources.
+        td = traffic_director.TrafficDirectorSecureManager(**common.td_attrs())
+        run_kwargs["config_mesh"] = td.make_resource_name(td.MESH_NAME)
     elif mode == "gamma":
         run_kwargs["generate_mesh_id"] = True
         if _ROUTE_KIND_GAMMA.value is k8s.RouteKind.HTTP:
