@@ -1075,6 +1075,105 @@ class XdsKubernetesBaseTestCase(
             ),
         )
 
+    # ------------------------------------------------------------------
+    # Helpers for HTTP CONNECT tests.
+    # ------------------------------------------------------------------
+
+    def assertCdsHttpConnectMtlsTransportSocket(
+        self, cluster: dict[str, Any], *, server_spiffe_id: str
+    ) -> None:
+        """Asserts the CDS Cluster tunnels mTLS through HTTP CONNECT.
+
+        With a ClientTlsPolicy attached to the BackendService, Traffic Director
+        nests the UpstreamTlsContext (envoy.transport_sockets.tls) inside the
+        Http11ProxyUpstreamTransport.transport_socket.
+
+        Args:
+            cluster: CDS Cluster.
+            server_spiffe_id: Server SPIFFE ID the client is expected to
+                validate, as configured in BackendService subjectAltNames.
+        """
+        # Verify the outer Http11ProxyUpstreamTransport using the plaintext
+        # HTTP CONNECT check, then the nested TLS transport socket below.
+        self.assertCdsHttpConnectTransportSocket(cluster)
+
+        outer_ts = cluster["transportSocket"]
+        try:
+            inner_ts = outer_ts["typedConfig"]["transportSocket"]
+            inner_name = inner_ts["name"]
+            tls_context = inner_ts["typedConfig"]
+            inner_type = tls_context["@type"]
+        except (KeyError, TypeError) as e:
+            error_msg = (
+                "Expected Http11ProxyUpstreamTransport to wrap an inner "
+                f"transportSocket, but got {outer_ts}"
+            )
+            raise AssertionError(error_msg) from e
+
+        self.assertEqual(inner_name, "envoy.transport_sockets.tls")
+        self.assertEqual(
+            inner_type,
+            (
+                "type.googleapis.com/envoy.extensions.transport_sockets"
+                ".tls.v3.UpstreamTlsContext"
+            ),
+            f"Expected inner UpstreamTlsContext, got {inner_ts}",
+        )
+        self.assertUpstreamTlsContextMtls(
+            tls_context, server_spiffe_id=server_spiffe_id
+        )
+
+    def assertUpstreamTlsContextMtls(
+        self, tls_context: dict[str, Any], *, server_spiffe_id: str
+    ) -> None:
+        """Asserts the UpstreamTlsContext is configured for mTLS.
+
+        Args:
+            tls_context: UpstreamTlsContext.
+            server_spiffe_id: Server SPIFFE ID the client is expected to
+                validate, as configured in BackendService subjectAltNames.
+        """
+        common_tls_context = tls_context.get("commonTlsContext", {})
+
+        # mTLS: the client presents its own identity certificate.
+        # Accept both current and deprecated field names.
+        has_client_cert = bool(
+            common_tls_context.get("tlsCertificateProviderInstance")
+            or common_tls_context.get(
+                "tlsCertificateCertificateProviderInstance"
+            )
+        )
+        self.assertTrue(
+            has_client_cert,
+            (
+                "(mTLS) Expected client certificate provider in "
+                f"UpstreamTlsContext.commonTlsContext, got {common_tls_context}"
+            ),
+        )
+
+        # The client validates the server SPIFFE ID configured in
+        # BackendService.securitySettings.subjectAltNames.
+        validation_ctx = common_tls_context.get("validationContext") or (
+            common_tls_context.get("combinedValidationContext", {}).get(
+                "defaultValidationContext", {}
+            )
+        )
+        sans = [
+            matcher.get("exact")
+            for matcher in validation_ctx.get("matchSubjectAltNames", [])
+        ] + [
+            typed.get("matcher", {}).get("exact")
+            for typed in validation_ctx.get("matchTypedSubjectAltNames", [])
+        ]
+        self.assertIn(
+            server_spiffe_id,
+            sans,
+            (
+                f"Expected server SAN {server_spiffe_id} in "
+                f"UpstreamTlsContext validation context, got {validation_ctx}"
+            ),
+        )
+
 
 class IsolatedXdsKubernetesTestCase(
     XdsKubernetesBaseTestCase, metaclass=abc.ABCMeta
